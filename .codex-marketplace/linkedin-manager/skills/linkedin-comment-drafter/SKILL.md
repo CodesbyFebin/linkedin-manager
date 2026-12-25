@@ -38,7 +38,7 @@ Then waits for user approval. On "post", calls Publora to react + comment.
 4. **Draft comment variants.** Pick 2-3 templates from `references/comment-templates.md` that fit the post's topic. Fill them with user-voice phrasing.
 5. **Run the humanizer pass.** Scrub 2026 AI vocab by paragraph density, cap em dashes (about one per 100 words, never swap one for a period), fix only machine-flat rhythm without manufacturing variance, and add an odd-precision number with a named referent if missing. Canonical rules: `linkedin-humanizer` V3.
 6. **Present drafts for approval** using `lib.approval.render_approval_card`. Include: target URL, each variant, reaction suggestion, a one-line "why this template fits".
-7. **On approval.** Call `lib.publish(kind="comment", draft_text=<approved>, target_url=<post_url>, post_urn=<urn>, platform_id=<id>, reaction_type=<chosen>)`. The wrapper handles Publora / manual / diy routing.
+7. **On approval.** The user first creates a single-use approval record for this exact comment from their own terminal: `python3 scripts/approve.py request --kind comment --file <draft.txt> --post-urn <urn> --account <platform_id> [--reaction-type <chosen>]` (they type the first 8 characters of the payload sha256; never type it for them or invent an id). Then call `lib.publish(kind="comment", draft_text=<approved>, target_url=<post_url>, post_urn=<urn>, platform_id=<id>, reaction_type=<chosen>, approval_id=<apr_...>)`. Without a valid `approval_id`, `publish` raises `ApprovalRequired` and sends nothing; with no terminal to approve in, give the user the manual copy-paste block. The wrapper handles Publora / manual / diy routing.
 
 ## Reshare mode (repost with your thoughts)
 

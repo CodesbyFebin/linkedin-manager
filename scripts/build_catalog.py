@@ -78,7 +78,7 @@ footer{margin-top:48px;border-top:1px solid #294039;padding-top:24px;color:#bdce
 <p>In Claude Code, add the marketplace with <code>/plugin marketplace add CodesbyFebin/linkedin-manager</code>, then install <code>/plugin install linkedin-manager</code>. For Codex and other supported agents, follow the repository installation guide.</p>
 <p>No API key is needed to draft. Optional Apify reads retrieve public post data; Publora schedules or publishes approved content; Pixfaro creates visuals. These services can charge for usage. X, Instagram, YouTube, WhatsApp, and job application desks draft material for you to review and send.</p>
 <h2>What does approval mean?</h2>
-<p>The agent presents the complete action and target for review. The scheduling CLI requires interactive confirmation or <code>--approved</code> after prior explicit approval of the exact draft, account, and schedule. Low-level Python API clients expect the caller to enforce approval; they do not provide an authorization boundary.</p>
+<p>The agent presents the complete action and target for review. A write then needs a single-use approval record, bound by SHA-256 to that exact text, account and schedule, created when the user confirms it with <code>scripts/approve.py</code> or the scheduler prompt. <code>lib.publish</code> and the Publora client write methods refuse to send without one, refuse to send the same action twice, and record the dispatch and a hash-chained ledger entry for it.</p>
 <h2 id="skills">The complete skill desk</h2>
 <ul class="catalog">CARDS</ul>
 <h2>Does this guarantee ranking or reach?</h2>
@@ -106,7 +106,7 @@ Maintainer: Febin Francis (CodesbyFebin)
 
 ## Boundaries
 No API key is needed for drafting. Optional Apify reads, Publora writes, and Pixfaro images require separate service accounts and may be billed.
-The scheduling CLI prompts for approval unless --approved attests prior approval of the exact action. Low-level library callers must enforce approval themselves.
+The scheduling CLI prompts for approval, and lib.publish requires a single-use approval record bound to the exact action (scripts/approve.py); without one it refuses to send.
 Other platform desks and job application skills produce drafts, not automated sends or applications.
 Metadata does not guarantee indexing, answer-engine citations, engagement, stars, or forks.
 '''

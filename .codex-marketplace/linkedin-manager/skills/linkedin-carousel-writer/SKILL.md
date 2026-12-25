@@ -20,7 +20,7 @@ Not for a single text post. Hand that to `linkedin-post-writer`.
 3. Write 7 to 10 slides. Slide 1 is the hook, under 12 words. Last slide is one action, not a logo dump.
 4. Each middle slide is one sentence plus one receipt (a number, a name, a failed attempt).
 5. Show the deck as a numbered list. Wait. Do not publish until the user says post.
-6. On approval, publish the caption via `lib.publish` only if the user also approved the caption. The slide file itself is returned for upload. This skill does not invent a file host.
+6. On approval, publish the caption via `lib.publish(..., approval_id=<apr_...>)` only if the user also approved the caption; the record comes from the user running `scripts/approve.py request` for that exact caption. The slide file itself is returned for upload. This skill does not invent a file host.
 
 ## Hard rules
 

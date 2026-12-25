@@ -44,5 +44,14 @@ disclosure decision within 14 days.
   credential.
 - Content fetched from LinkedIn through the Apify read layer is untrusted
   input to the agent. See `references/untrusted-content.md`.
+- Publishing is gated by a single-use approval record (`lib/approval_store.py`,
+  `scripts/approve.py`): an approval is bound by SHA-256 to the exact action,
+  expires after 15 minutes, is consumed inside the transaction that opens the
+  dispatch, and is required by `lib.publish` and by every Publora write method.
+  Dispatches and a hash-chained ledger live in `testing/approvals.db`
+  (gitignored; override with `LINKEDIN_MANAGER_APPROVAL_DB`). The confirmation
+  prompt is a human gate; it does not protect against a host that is already
+  fully compromised, because anything that can run commands as the user can
+  also answer the prompt.
 - Please do not test vulnerabilities against third-party services
   (LinkedIn, Apify, Publora) outside their own disclosure programs.
