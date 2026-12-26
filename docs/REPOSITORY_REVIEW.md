@@ -90,10 +90,12 @@ environment, so provider behaviour is exercised with mocked transports only.
 | RC6 analytics | `lib/analytics.py` counts approvals, dispatch outcomes, routine angles and ledger health from the local store; `scripts/weekly_report.py` renders Markdown or JSON. It states plainly that these are local records, not LinkedIn engagement metrics | `lib/analytics.py`, `scripts/weekly_report.py` |
 | RC7 release evidence | `scripts/release_check.py` runs eight gates and writes `docs/release-evidence.json`; anything it cannot run is recorded as `not_run` with the reason | `scripts/release_check.py`, `docs/release-evidence.json` |
 
-Validation on this branch: 209 offline tests pass (136 before RC1, 39 added in RC1,
-34 in RC2-RC7), `selftest.py --offline` is clean, and the Studio dashboard was
-loaded in headless Chromium against a seeded store (it rendered the pending
-approval, the dispatch and "Ledger intact").
+Validation on this branch: 211 offline tests pass (136 before RC1, 39 added in RC1,
+34 in RC2-RC7, 2 browser checks), `selftest.py --offline` is clean, and
+`tests/test_studio_browser.py` loads the Studio in headless Chromium against a
+seeded store (renders the pending approval, the dispatch, "Ledger intact", and
+reports a tampered export as "LEDGER BROKEN"). The browser check skips itself
+where no Chromium binary exists.
 
 Still a design target, not built here: the React/TypeScript web studio with a
 FastAPI + PostgreSQL backend, a hosted deployment, live provider integration
