@@ -34,10 +34,17 @@ class SchedulingApproval(unittest.TestCase):
             draft = Path(directory) / 'draft.txt'
             draft.write_text('The audit passed. The signed evidence is ready for review.')
             argv = ['schedule_post.py', '--file', str(draft), *flags]
-            with mock.patch.object(sys, 'argv', argv), mock.patch('lib.active_backend', return_value='publora'), \
-                 mock.patch('lib.publish', return_value={'postGroupId': 'test-id'}) as publish, \
+            response = {'postGroupId': 'test-id',
+                        'receipt': {'dispatch_id': 'dsp_test', 'provider_id': 'test-id',
+                                    'ledger_seq': 1, 'ledger_hash': 'h'}}
+            with mock.patch.object(sys, 'argv', argv), \
+                 mock.patch.dict('os.environ', {'LINKEDIN_PLATFORM_ID': 'linkedin-test',
+                                                'LINKEDIN_MANAGER_APPROVAL_DB': str(Path(directory) / 'approvals.db')},
+                                 clear=False), \
+                 mock.patch('lib.active_backend', return_value='publora'), \
+                 mock.patch('lib.publish', return_value=response) as publish, \
                  mock.patch('builtins.input', side_effect=EOFError if answer is None else [answer]), \
-                 mock.patch.object(self.tool, 'LOG_PATH', Path(directory) / 'log.jsonl'), contextlib.redirect_stdout(io.StringIO()):
+                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 code = self.tool.main()
                 return code, publish.call_count
 
@@ -50,8 +57,9 @@ class SchedulingApproval(unittest.TestCase):
     def test_explicit_confirmation_sends_once(self):
         self.assertEqual(self.run_schedule(answer='yes'), (0, 1))
 
-    def test_prior_approval_flag_sends_once(self):
-        self.assertEqual(self.run_schedule('--approved'), (0, 1))
+    def test_approved_flag_without_a_record_is_refused(self):
+        """`--approved` used to be an assertion. It is now refused on its own."""
+        self.assertEqual(self.run_schedule('--approved'), (2, 0))
 
     def test_dry_run_never_publishes(self):
         self.assertEqual(self.run_schedule('--dry-run'), (0, 0))
@@ -66,26 +74,49 @@ class SchedulingApproval(unittest.TestCase):
 
 
 class NonIdempotentWrites(unittest.TestCase):
-    def test_timeout_is_not_replayed(self):
+    """A timeout or a 5xx must not be replayed: the request may have landed."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        patcher = mock.patch.dict('os.environ',
+                                  {'LINKEDIN_MANAGER_APPROVAL_DB': str(Path(self._tmp.name) / 'approvals.db')},
+                                  clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def authorization(self, kind, **fields):
+        from lib import approval_store
+        action = approval_store.action_for(kind, **fields)
+        approval_id = approval_store.request_approval(action)['approval_id']
+        return approval_store.begin_dispatch(approval_id, action)
+
+    def post_client(self):
         from lib.publora_client import PubloraClient
         client = PubloraClient.__new__(PubloraClient)
         client.timeout = 30
         client._session = mock.Mock()
+        return client
+
+    def test_timeout_is_not_replayed(self):
+        client = self.post_client()
         client._session.post = mock.Mock(side_effect=requests.Timeout('unknown outcome'))
+        auth = self.authorization('post', text='approved text', account='linkedin-test')
         with self.assertRaises(requests.Timeout):
-            client.create_post(content='approved text', platforms=['linkedin-test'])
+            client.create_post(content='approved text', platforms=['linkedin-test'], authorization=auth)
         self.assertEqual(client._session.post.call_count, 1)
 
     def test_server_error_is_not_replayed(self):
-        from lib.publora_client import PubloraClient, PubloraError
-        client = PubloraClient.__new__(PubloraClient)
-        client.timeout = 30
-        client._session = mock.Mock()
+        from lib.publora_client import PubloraError
+        client = self.post_client()
         response = mock.Mock(status_code=503)
         response.json.return_value = {'error': 'service unavailable'}
         client._session.post = mock.Mock(return_value=response)
+        auth = self.authorization('comment', text='approved', account='linkedin-test',
+                                  post_urn='urn:li:activity:123')
         with self.assertRaises(PubloraError):
-            client.create_comment(post_urn='urn:li:activity:123', message='approved', platform_id='linkedin-test')
+            client.create_comment(post_urn='urn:li:activity:123', message='approved',
+                                  platform_id='linkedin-test', authorization=auth)
         self.assertEqual(client._session.post.call_count, 1)
 
 

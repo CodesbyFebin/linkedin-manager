@@ -8,6 +8,14 @@ re-exported here.
 from ._env import load_env
 from .url_parser import parse_linkedin_url
 from .approval import render_approval_card
+from . import approval_store
+from .approval_store import (
+    ApprovalError,
+    ApprovalRequired,
+    DuplicateDispatch,
+    request_approval,
+    verify_ledger,
+)
 
 load_env()
 
@@ -62,6 +70,12 @@ __all__ = [
     "PixfaroClient",
     "PixfaroError",
     "render_approval_card",
+    "approval_store",
+    "ApprovalError",
+    "ApprovalRequired",
+    "DuplicateDispatch",
+    "request_approval",
+    "verify_ledger",
     "active_backend",
     "image_backend",
     "manual_mode_message",

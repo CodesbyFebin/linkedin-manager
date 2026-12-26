@@ -16,9 +16,12 @@ they did not exist, which is why nothing in the bundle used them.
 
 Auth header: x-publora-key: sk_...
 
-Design note: this client is deliberately minimal. Skills call exactly one
-method per action, after the user has approved a draft rendered via
-`lib/approval.py`. POST writes are sent once. A timeout or server error can follow acceptance;
+Design note: this client is deliberately minimal. Every write method
+(`create_post`, `create_comment`, `create_reaction`, `create_reshare`) takes a
+`DispatchAuthorization` produced by `approval_store.begin_dispatch()` after a
+human approved that exact payload, and refuses the call without one. That is
+the runtime boundary: the client no longer trusts its caller to have checked.
+POST writes are sent once. A timeout or server error can follow acceptance;
 inspect account state before deciding whether to retry.
 """
 from __future__ import annotations
@@ -30,10 +33,27 @@ from typing import Any, Optional
 import requests
 
 from ._env import load_env
+from .approval_store import ApprovalRequired, DispatchAuthorization
 
 
 class PubloraError(RuntimeError):
     pass
+
+
+def normalize_reaction(reaction_type: str) -> str:
+    """Map a friendly reaction name to the value Publora accepts."""
+    return PubloraClient.REACTION_ALIASES.get(reaction_type.upper(), reaction_type.upper())
+
+
+def _authorize(authorization: Any, method: str, **fields: Any) -> None:
+    """Refuse a write that has no approved action behind it."""
+    if not isinstance(authorization, DispatchAuthorization):
+        raise ApprovalRequired(
+            f"{method}() is a write to LinkedIn: it needs a DispatchAuthorization from "
+            "approval_store.begin_dispatch() after a human approved this exact payload. "
+            "Call lib.publish(..., approval_id=<id from scripts/approve.py>) instead."
+        )
+    authorization.require(**fields)
 
 
 RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504}
@@ -97,6 +117,7 @@ class PubloraClient:
         message: str,
         platform_id: str,
         parent_comment: Optional[str] = None,
+        authorization: Optional[DispatchAuthorization] = None,
     ) -> dict[str, Any]:
         """Post a LinkedIn comment (top-level) or a reply (parent_comment set).
 
@@ -107,10 +128,21 @@ class PubloraClient:
             parent_comment: urn:li:comment:(POST_URN,COMMENT_ID) for replies.
                 Note: LinkedIn flattens replies to 2 levels; to reply to a reply,
                 use the TOP-level comment URN here, not the reply URN.
+            authorization: the DispatchAuthorization for this exact comment or
+                reply, from approval_store.begin_dispatch(). Required.
 
         Returns:
             Publora response dict with `comment.id`, `comment.commentUrn`, etc.
         """
+        _authorize(
+            authorization,
+            "create_comment",
+            kind="reply" if parent_comment else "comment",
+            text=message,
+            account=platform_id,
+            post_urn=post_urn,
+            parent_comment=parent_comment,
+        )
         if len(message) > 1250:
             raise PubloraError("message exceeds 1,250 char LinkedIn limit")
         payload = {
@@ -159,8 +191,18 @@ class PubloraClient:
         post_urn: str,
         platform_id: str,
         reaction_type: str = "LIKE",
+        authorization: Optional[DispatchAuthorization] = None,
     ) -> dict[str, Any]:
-        rtype = self.REACTION_ALIASES.get(reaction_type.upper(), reaction_type.upper())
+        rtype = normalize_reaction(reaction_type)
+        if not isinstance(authorization, DispatchAuthorization):
+            raise ApprovalRequired(
+                "create_reaction() is a write to LinkedIn: it needs the DispatchAuthorization "
+                "of the approved comment or reply it belongs to."
+            )
+        if not authorization.authorizes_reaction(reaction_type=rtype, target=post_urn):
+            raise ApprovalRequired(
+                f"dispatch {authorization.dispatch_id}: this reaction does not match the approved action"
+            )
         return self._post(
             "/linkedin-reactions",
             {
@@ -179,6 +221,7 @@ class PubloraClient:
         platforms: list,
         scheduled_time: Optional[str] = None,
         media_urls: Optional[list[str]] = None,
+        authorization: Optional[DispatchAuthorization] = None,
     ) -> dict[str, Any]:
         """Create a cross-platform post.
 
@@ -188,11 +231,24 @@ class PubloraClient:
         ("Invalid platform ID format"). For backward compatibility, dict entries
         are normalized to their "platformId" here. `scheduled_time` is ISO 8601
         (UTC); if None, the post is created as a draft.
+
+        `authorization` is required: the DispatchAuthorization for this exact
+        content, platforms and schedule, from approval_store.begin_dispatch().
         """
         norm_platforms = [
             p if isinstance(p, str) else (p.get("platformId") or p.get("platform"))
             for p in platforms
         ]
+        _authorize(
+            authorization,
+            "create_post",
+            kind="post",
+            text=content,
+            platforms=norm_platforms,
+            scheduled_time=scheduled_time,
+            media_urls=media_urls,
+            account=norm_platforms[0] if norm_platforms else None,
+        )
         payload: dict[str, Any] = {
             "content": content,
             "platforms": norm_platforms,
@@ -289,6 +345,7 @@ class PubloraClient:
         platform_id: str,
         commentary: Optional[str] = None,
         visibility: str = "PUBLIC",
+        authorization: Optional[DispatchAuthorization] = None,
     ) -> dict[str, Any]:
         """Reshare (repost) an existing LinkedIn post to the connection's feed.
 
@@ -303,6 +360,15 @@ class PubloraClient:
         `PUBLIC` or `CONNECTIONS`. The endpoint returns HTTP 201; the new reshare
         URN is `result["reshare"]["id"]`.
         """
+        _authorize(
+            authorization,
+            "create_reshare",
+            kind="reshare",
+            text=commentary,
+            account=platform_id,
+            parent=parent,
+            visibility=visibility.upper(),
+        )
         payload: dict[str, Any] = {
             "platformId": platform_id,
             "parent": parent,

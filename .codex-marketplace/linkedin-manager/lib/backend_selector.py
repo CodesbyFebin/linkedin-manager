@@ -215,7 +215,14 @@ def unpublish(post_group_id: Optional[str] = None, **kwargs: Any) -> Optional[di
         # Local import so manual-tier users never need `requests` installed.
         from .publora_client import PubloraClient
 
-        return PubloraClient().delete_post(post_group_id=post_group_id)
+        result = PubloraClient().delete_post(post_group_id=post_group_id)
+        try:  # the cancellation is part of the record, not just a side effect
+            from . import approval_store
+
+            approval_store.log_event("post.cancelled", {"post_group_id": post_group_id})
+        except Exception:
+            pass
+        return result
 
     if backend == "diy":
         cmd = os.getenv("LINKEDIN_SKILLS_CUSTOM_POSTER")
@@ -240,35 +247,88 @@ def unpublish(post_group_id: Optional[str] = None, **kwargs: Any) -> Optional[di
     raise ValueError(f"unknown backend: {backend!r}")
 
 
+def _is_ambiguous(exc: BaseException) -> bool:
+    """True when the provider may have accepted the request we sent.
+
+    A timeout, a dropped connection or a 5xx leaves the outcome unknown, so the
+    dispatch must be recorded as `unknown` and reconciled - never retried as if
+    it had failed. A 4xx is a definite refusal.
+    """
+    try:
+        import requests
+
+        if isinstance(exc, (requests.Timeout, requests.ConnectionError)):
+            return True
+    except Exception:  # requests not installed: manual tier only
+        pass
+    text = str(exc)
+    for status in ("HTTP 408", "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"):
+        if status in text:
+            return True
+    return False
+
+
+def _record_outcome(auth, kind: str, response: Any) -> dict:
+    """Mark the dispatch delivered and return the response with its receipt.
+
+    The provider id comes from a named field in the response
+    (`redact.extract_provider_id`), never from serialised response text.
+    """
+    from .approval_store import complete_dispatch
+    from .redact import extract_provider_id
+
+    provider_id = extract_provider_id(kind, response)
+    receipt = complete_dispatch(auth, provider_id=provider_id, response=response)
+    out = dict(response) if isinstance(response, dict) else {"response": response}
+    out["receipt"] = {**receipt, "approval_id": auth.approval_id, "action_hash": auth.action_hash}
+    return out
+
+
 def publish(
     kind: PublishKind,
     draft_text: str,
     target_url: str,
     **kwargs: Any,
 ) -> Optional[dict]:
-    """Dispatch a draft to the active backend.
+    """Dispatch a draft to the active backend, under an approval.
 
-    One call replaces the 10-line "On approval — adapt to the active backend"
-    block that skills used to inline. Routes to publora / manual / diy
-    based on `active_backend()`.
+    Routes to publora / manual / diy based on `active_backend()`.
+
+    On the tiers that actually send something (publora, diy) this is an
+    authorization boundary, not a convenience wrapper: it verifies the
+    `approval_id` against the exact action being sent, consumes it, records a
+    dispatch before the provider call, and refuses a duplicate of an action
+    that is already in flight or delivered. Without a valid `approval_id` it
+    raises `lib.approval_store.ApprovalRequired` and sends nothing. The manual
+    tier sends nothing anywhere, so it needs no approval: it only formats the
+    copy-paste block.
 
     Args:
-        kind: "comment" | "reply" | "post".
+        kind: "comment" | "reply" | "post" | "reshare".
         draft_text: The approved draft body.
         target_url: Where the draft will land (post URL for comments/replies,
             composer URL for new posts). Used in manual-mode copy-paste output.
         **kwargs: Backend-specific payload. For publora:
+            - approval_id: single-use id from `scripts/approve.py` (required)
             - comment: post_urn, platform_id, reaction_type (optional)
             - reply:   post_urn, platform_id, parent_comment, reaction_type (optional)
             - post:    platforms, scheduled_time (optional), media_urls (optional)
+            - reshare: parent, platform_id, visibility (optional)
             (`message` / `content` come from `draft_text`.)
 
     Returns:
-        - publora: dict from PubloraClient (comment/post payload).
+        - publora: dict from PubloraClient, with a `receipt` key
+          (`dispatch_id`, `provider_id`, `ledger_seq`, `ledger_hash`, ...).
         - manual:  dict with `{"mode": "manual", "message": <copy-paste block>}`.
-        - diy:     dict with `{"mode": "diy", "returncode": int, "stdout": str, "stderr": str}`.
+        - diy:     dict with `{"mode": "diy", "returncode": int, ...}` plus `receipt`.
         Returns None only if the chosen backend cannot run (missing deps).
+
+    Raises:
+        lib.approval_store.ApprovalRequired: no usable approval. Nothing sent.
+        lib.approval_store.DuplicateDispatch: this action already went out, is
+            in flight, or is unresolved. Nothing sent.
     """
+    approval_id = kwargs.pop("approval_id", None)
     backend = active_backend()
 
     if backend == "manual":
@@ -279,9 +339,11 @@ def publish(
         )
         return {"mode": "manual", "message": message}
 
+    from . import approval_store
+
     if backend == "publora":
         # Local import so manual-tier users never need `requests` installed.
-        from .publora_client import PubloraClient
+        from .publora_client import PubloraClient, normalize_reaction
 
         client = PubloraClient()
         platform_id = kwargs.get("platform_id") or os.getenv("LINKEDIN_PLATFORM_ID")
@@ -293,40 +355,78 @@ def publish(
                 platform_id = client.resolve_linkedin_platform_id()
             except Exception:
                 platform_id = None                # stay on the documented path
+        account = platform_id or "unresolved"
 
         if kind in ("comment", "reply"):
             post_urn = kwargs["post_urn"]
             parent_comment = kwargs.get("parent_comment") if kind == "reply" else None
             reaction_type = kwargs.get("reaction_type")
-            if reaction_type:
-                try:
-                    # For replies, react on the parent_comment URN if provided,
-                    # otherwise react on the post itself.
-                    react_target = parent_comment or post_urn
-                    client.create_reaction(
-                        post_urn=react_target,
-                        platform_id=platform_id,
-                        reaction_type=reaction_type,
-                    )
-                except Exception:
-                    # Reaction is a nice-to-have; never block the comment on it.
-                    pass
-            return client.create_comment(
+            action = approval_store.action_for(
+                kind,
+                text=draft_text,
+                account=account,
                 post_urn=post_urn,
-                message=draft_text,
-                platform_id=platform_id,
                 parent_comment=parent_comment,
+                reaction_type=normalize_reaction(reaction_type) if reaction_type else None,
+                reaction_target=(parent_comment or post_urn) if reaction_type else None,
             )
+            approval_store.reconcile()
+            auth = approval_store.begin_dispatch(approval_id, action)
+            try:
+                if reaction_type:
+                    try:
+                        # For replies, react on the parent_comment URN if
+                        # provided, otherwise react on the post itself. A
+                        # reaction is a nice-to-have: never block the comment.
+                        client.create_reaction(
+                            post_urn=parent_comment or post_urn,
+                            platform_id=platform_id,
+                            reaction_type=reaction_type,
+                            authorization=auth,
+                        )
+                    except Exception:
+                        pass
+                response = client.create_comment(
+                    post_urn=post_urn,
+                    message=draft_text,
+                    platform_id=platform_id,
+                    parent_comment=parent_comment,
+                    authorization=auth,
+                )
+            except BaseException as exc:
+                approval_store.fail_dispatch(auth, error=f"{type(exc).__name__}: {exc}",
+                                             ambiguous=_is_ambiguous(exc))
+                raise
+            return _record_outcome(auth, kind, response)
 
         if kind == "post":
             # Publora /create-post wants a list of platform ID strings, not dicts.
             platforms = kwargs.get("platforms") or [platform_id]
-            return client.create_post(
-                content=draft_text,
+            scheduled_time = approval_store.normalize_schedule(kwargs.get("scheduled_time"))
+            media_urls = kwargs.get("media_urls")
+            action = approval_store.action_for(
+                "post",
+                text=draft_text,
+                account=account,
                 platforms=platforms,
-                scheduled_time=kwargs.get("scheduled_time"),
-                media_urls=kwargs.get("media_urls"),
+                scheduled_time=scheduled_time,
+                media_urls=media_urls,
             )
+            approval_store.reconcile()
+            auth = approval_store.begin_dispatch(approval_id, action)
+            try:
+                response = client.create_post(
+                    content=draft_text,
+                    platforms=platforms,
+                    scheduled_time=scheduled_time,
+                    media_urls=media_urls,
+                    authorization=auth,
+                )
+            except BaseException as exc:
+                approval_store.fail_dispatch(auth, error=f"{type(exc).__name__}: {exc}",
+                                             ambiguous=_is_ambiguous(exc))
+                raise
+            return _record_outcome(auth, kind, response)
 
         if kind == "reshare":
             # `parent` is the original post's share/ugcPost URN; callers may pass
@@ -334,12 +434,29 @@ def publish(
             parent = kwargs.get("parent")
             if not parent:
                 return None  # unresolved parent -> caller asks user for the URN
-            return client.create_reshare(
+            visibility = kwargs.get("visibility", "PUBLIC")
+            action = approval_store.action_for(
+                "reshare",
+                text=draft_text or None,
+                account=account,
                 parent=parent,
-                platform_id=platform_id,
-                commentary=draft_text or None,
-                visibility=kwargs.get("visibility", "PUBLIC"),
+                visibility=str(visibility).upper(),
             )
+            approval_store.reconcile()
+            auth = approval_store.begin_dispatch(approval_id, action)
+            try:
+                response = client.create_reshare(
+                    parent=parent,
+                    platform_id=platform_id,
+                    commentary=draft_text or None,
+                    visibility=visibility,
+                    authorization=auth,
+                )
+            except BaseException as exc:
+                approval_store.fail_dispatch(auth, error=f"{type(exc).__name__}: {exc}",
+                                             ambiguous=_is_ambiguous(exc))
+                raise
+            return _record_outcome(auth, kind, response)
 
         raise ValueError(f"unknown publish kind: {kind!r}")
 
@@ -347,6 +464,16 @@ def publish(
         cmd = os.getenv("LINKEDIN_SKILLS_CUSTOM_POSTER")
         if not cmd:
             return None
+        account = "diy:" + shlex.split(cmd)[0]
+        action = approval_store.action_for(
+            kind,
+            text=draft_text,
+            account=account,
+            **{name: kwargs[name] for name in approval_store.ACTION_FIELDS
+               if name in kwargs and name not in ("text", "account")},
+        )
+        approval_store.reconcile()
+        auth = approval_store.begin_dispatch(approval_id, action)
         payload = {
             "kind": kind,
             "draft_text": draft_text,
@@ -355,19 +482,32 @@ def publish(
         }
         # User's poster receives JSON on stdin and the kind/target as argv.
         argv = shlex.split(cmd) + [kind, target_url]
-        proc = subprocess.run(
-            argv,
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        return {
+        try:
+            proc = subprocess.run(
+                argv,
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except BaseException as exc:
+            approval_store.fail_dispatch(auth, error=f"{type(exc).__name__}: {exc}",
+                                         ambiguous=_is_ambiguous(exc))
+            raise
+        result = {
             "mode": "diy",
             "returncode": proc.returncode,
             "stdout": proc.stdout,
             "stderr": proc.stderr,
         }
+        if proc.returncode != 0:
+            approval_store.fail_dispatch(auth, error=f"custom poster exited {proc.returncode}")
+            return result
+        receipt = approval_store.complete_dispatch(
+            auth, provider_id=None, response={"returncode": proc.returncode, "stdout": proc.stdout[:200]}
+        )
+        result["receipt"] = {**receipt, "approval_id": auth.approval_id, "action_hash": auth.action_hash}
+        return result
 
     raise RuntimeError(f"unknown backend: {backend!r}")
 

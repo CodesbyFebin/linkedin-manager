@@ -52,7 +52,7 @@ Quick start with no keys: open the repo in Claude Code and ask for a case receip
 | `linkedin-ist-window` | IST timing from a paste, or a labeled default |
 | `linkedin-feature-picker` | Three Featured pins you already shipped |
 
-The approval gate now runs `python3 scripts/approval_gate.py`. A passing table is not permission to publish.
+The approval gate now runs `python3 scripts/approval_gate.py`. A passing table is not permission to publish: a write also needs a single-use approval record, created by you with `python3 scripts/approve.py request ...`.
 
 
 ## Job hunter desk
@@ -214,7 +214,7 @@ Once installed, just ask Claude Code or Codex for help with LinkedIn. The right 
 **Remove AI tells from any text:**
 > "Humanize this text: [paste AI-generated draft]"
 
-Every skill shows you a draft first and waits for your OK before doing anything. Nothing gets posted without your approval.
+Every skill shows you a draft first and waits for your OK before doing anything. Nothing gets posted without your approval: on the Publora and custom-poster tiers, `lib.publish` refuses to send without a single-use approval record bound to that exact text, account and schedule (see [The approval boundary](#the-approval-boundary)).
 
 ## Core workflows
 
@@ -496,6 +496,32 @@ Also: [Anthropic Skills repo](https://github.com/anthropics/skills), the `awesom
 
 Enable GitHub Pages in Settings → Pages using branch `main` and folder `/docs`. The catalog includes its own social card, machine summary, JSON catalog, and sitemap. Committing these files does not enable Pages or configure the repository social preview. Upload `assets/social-preview.png` in the repository social preview settings.
 
-The scheduler defaults to `Asia/Kolkata`. Preview with `python3 scripts/schedule_post.py --file draft.txt --dry-run`; choose another IANA zone with `--timezone`. A live run prompts before scheduling. Use `--approved` only after the exact text, target account, and schedule have received explicit approval. Low-level `lib.publish` and client methods rely on caller approval.
+The scheduler defaults to `Asia/Kolkata`. Preview with `python3 scripts/schedule_post.py --file draft.txt --dry-run`; choose another IANA zone with `--timezone`. A live run prompts before scheduling, and answering `yes` writes the approval record it then uses.
+
+### The approval boundary
+
+Approval is enforced in code, not left to the agent's good behaviour:
+
+- `python3 scripts/approve.py request --kind post --file draft.txt --account <platform_id>` renders the exact payload and asks you to type the first 8 characters of its SHA-256. Only then is a single-use approval record written, bound to that text, account, schedule and target, expiring after 15 minutes.
+- `lib.publish(..., approval_id=<apr_...>)` verifies that record against the action it is about to send, consumes it, and records the dispatch **before** the provider call. Without a valid `approval_id` it raises `ApprovalRequired` and sends nothing. The Publora client methods (`create_post`, `create_comment`, `create_reaction`, `create_reshare`) refuse to run without the authorization object that `publish` passes down.
+- `--approved` on its own is refused: an assertion is not an approval record.
+- The same exact action is never sent twice. A dispatch whose outcome is unknown (timeout, 5xx, a crashed worker) is recorded as `unknown` and blocks a resend until you reconcile it against the provider.
+- Every state change appends to a hash-chained ledger in `testing/approvals.db` (gitignored). `python3 scripts/verify_ledger.py` recomputes the chain without importing `lib`, and `python3 scripts/approve.py receipt <dispatch-id>` prints a receipt tying a dispatch to its ledger entry (Ed25519-signed when `cryptography` is installed).
+
+The manual tier sends nothing anywhere, so it needs no approval: it only formats the copy-paste block. The typed confirmation stops unapproved, accidental and prompt-injected publishing; it is not a defence against a host that is already fully compromised.
+
+### Studio, MCP server and the rest of 2.0
+
+| Command | What it does |
+|---|---|
+| `python3 scripts/studio_server.py` | Serves the offline-first Studio PWA (`studio/`) on localhost with a fresh export: pending approvals, dispatches, drafts stored in IndexedDB, passphrase-encrypted draft export, and the ledger hash chain re-verified in the browser |
+| `python3 scripts/export_studio.py` | Writes `studio/data.json` (gitignored) from the approval store |
+| `python3 scripts/mcp_server.py` | MCP server over STDIO, or Streamable HTTP with `--http 127.0.0.1:8765`: `ledger_verify`, `approvals_list`, `dispatch_status`, `approval_prepare`, `publish`, `draft_gate`, `github_evidence`, `reconcile_list`, `weekly_report`. It cannot create an approval: `publish` refuses without an `approval_id` a human made |
+| `python3 scripts/reconcile.py` | Lists dispatches with an unknown outcome and records your accepted/failed decision against the provider |
+| `python3 scripts/weekly_report.py [--days 7]` | Publishing report from the local approval store (approvals, deliveries, routine, ledger) |
+| `python3 scripts/github_evidence.py --repo owner/name [--post]` | Measured GitHub evidence (commits, releases, stars, merged PRs - each with its API endpoint) and a draft post that states only those figures |
+| `python3 scripts/release_check.py` | Runs the release gates and writes `docs/release-evidence.json` |
+
+The Studio and the MCP server read the same store as `scripts/approve.py`; nothing in them can send a post without an approval record.
 
 Publora POST requests are sent once. If a timeout or server error leaves the outcome uncertain, inspect account state before retrying to avoid duplicate posts or comments. This does not provide exactly-once delivery.

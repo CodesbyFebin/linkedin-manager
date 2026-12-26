@@ -34,7 +34,7 @@ Upgrade manifest version: 1.4.3. A versioned manifest is not a published release
 
 - GitHub Pages activation and the repository social-preview setting require separate configuration. Committing `/docs` does not enable either setting.
 - No live Apify, Publora, or Pixfaro accounts were configured here. Live reads, scheduling, images, and platform permissions remain unqualified.
-- `--approved` is an operator attestation. Low-level `lib.publish` and client methods still require approval enforcement by their caller; they are not an authorization boundary.
+- ~~`--approved` is an operator attestation.~~ Closed in RC1: see "RC1 - approval enforcement" below. `--approved` alone is refused, `lib.publish` and every Publora write method require a single-use approval record bound to the exact action, and dispatches plus a hash-chained ledger are recorded in `testing/approvals.db`.
 - Other platform desks and job application workflows remain drafting tools, not automated sends or applications.
 - Existing claims about conversion improvements, viral formulas, and preferred engagement windows require empirical evidence. Offline correctness tests do not measure content quality or platform ranking.
 - Optional Apify and Pixfaro clients also contain retry policies around billed calls. Provider-supported idempotency and billing reconciliation should be assessed before claiming exactly-once execution across all integrations.
@@ -53,3 +53,51 @@ python3 scripts/check_config.py --offline
 python3 -m unittest discover -s tests
 python3 scripts/selftest.py --offline
 ```
+
+## RC1 - approval enforcement (branch `feat/ultimate-2.0-max-rc1`)
+
+The RC1 scope is security remediation of the publishing path: the approval
+system was an agent instruction, not a runtime boundary.
+
+| Finding | Change | Where |
+|---|---|---|
+| A01 approval helper enforced nothing | `lib.publish` verifies, consumes and records; without an approval record it raises `ApprovalRequired` and sends nothing | `lib/approval_store.py`, `lib/backend_selector.py` |
+| A02 low-level write methods trusted the caller | `create_post`, `create_comment`, `create_reaction`, `create_reshare` require the `DispatchAuthorization` that `publish` passes down, and check the payload against the approved action | `lib/publora_client.py` |
+| A03 `--approved` was an assertion | `--approved` alone is refused (exit 2); `--approval-id` from `scripts/approve.py` is required for unattended runs, and the interactive prompt writes the record it uses | `scripts/schedule_post.py`, `scripts/approve.py` |
+| A04 approval not bound to the action | approval row carries the SHA-256 of the canonical action: kind, text, account, schedule, media, target URNs, reaction, visibility; expiry 15 minutes; single use | `lib/approval_store.py` |
+| A05/A06 history written only after success | dispatch row is written before the provider call and completed after it; an ambiguous failure is `unknown`, not `failed` | `begin_dispatch`, `complete_dispatch`, `fail_dispatch` |
+| A07 no durable deduplication | an action already in flight, delivered or unresolved is refused with `DuplicateDispatch`; dead workers are recovered as `unknown` by `reconcile()` | `begin_dispatch`, `reconcile` |
+| A08 serialized response used as an id | provider ids come from named fields only; a missing id is recorded as `None` and reported | `lib/redact.py` |
+| A09 concurrent logging untransactional | SQLite WAL with `BEGIN IMMEDIATE`, lease fencing on completion | `lib/approval_store.py` |
+| A10 raw responses printed | responses are redacted before storage and before printing | `lib/redact.py` |
+| new | hash-chained ledger + standalone verifier + Ed25519 receipts (signing optional, `cryptography`) | `scripts/verify_ledger.py`, `lib/receipts.py` |
+
+New tests: `tests/test_approval_enforcement.py` (39 tests covering A01-A10,
+concurrency, ledger tampering and the CLI paths).
+
+Boundaries that remain: the confirmation prompt is a human gate, not a defence
+against a fully compromised host; there is no live Publora account in this
+environment, so provider behaviour is exercised with mocked transports only.
+
+## RC2-RC7 - the rest of the 2.0 scope (same branch)
+
+| Release | What landed | Where |
+|---|---|---|
+| RC2 durable publishing, recovery, receipts | `resolve_dispatch` closes an `unknown` dispatch with a decision made against the provider; `scripts/reconcile.py` lists and records it; `normalize_schedule` refuses past or timezone-less schedules; cancellations are written to the ledger; receipts are signed when `cryptography` is installed | `lib/approval_store.py`, `scripts/reconcile.py`, `lib/backend_selector.py` |
+| RC3 offline-first Studio | Static PWA in `studio/`: dashboard of pending approvals and dispatches, IndexedDB drafts, PBKDF2 + AES-GCM passphrase export/import, service-worker shell, ledger chain re-verified in the browser with WebCrypto; served by `scripts/studio_server.py` from `scripts/export_studio.py` data | `studio/`, `scripts/studio_server.py`, `scripts/export_studio.py` |
+| RC4 GitHub intelligence | `lib/github_evidence.py` reads repo, languages, releases, commits and merged PRs from the GitHub API and returns measured facts with their endpoints; `scripts/github_evidence.py --post` drafts only from those facts | `lib/github_evidence.py`, `scripts/github_evidence.py` |
+| RC5 MCP server | JSON-RPC 2.0 MCP over STDIO and Streamable HTTP with nine typed tools; `publish` requires a pending approval record; `approval_prepare` returns the action hash and the CLI command, never an approval | `scripts/mcp_server.py` |
+| RC6 analytics | `lib/analytics.py` counts approvals, dispatch outcomes, routine angles and ledger health from the local store; `scripts/weekly_report.py` renders Markdown or JSON. It states plainly that these are local records, not LinkedIn engagement metrics | `lib/analytics.py`, `scripts/weekly_report.py` |
+| RC7 release evidence | `scripts/release_check.py` runs eight gates and writes `docs/release-evidence.json`; anything it cannot run is recorded as `not_run` with the reason | `scripts/release_check.py`, `docs/release-evidence.json` |
+
+Validation on this branch: 211 offline tests pass (136 before RC1, 39 added in RC1,
+34 in RC2-RC7, 2 browser checks), `selftest.py --offline` is clean, and
+`tests/test_studio_browser.py` loads the Studio in headless Chromium against a
+seeded store (renders the pending approval, the dispatch, "Ledger intact", and
+reports a tampered export as "LEDGER BROKEN"). The browser check skips itself
+where no Chromium binary exists.
+
+Still a design target, not built here: the React/TypeScript web studio with a
+FastAPI + PostgreSQL backend, a hosted deployment, live provider integration
+tests and the browser matrix. Everything above is standard-library Python plus
+the existing `requests` dependency, so it runs wherever the bundle already runs.

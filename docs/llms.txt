@@ -14,6 +14,6 @@ Maintainer: Febin Francis (CodesbyFebin)
 
 ## Boundaries
 No API key is needed for drafting. Optional Apify reads, Publora writes, and Pixfaro images require separate service accounts and may be billed.
-The scheduling CLI prompts for approval unless --approved attests prior approval of the exact action. Low-level library callers must enforce approval themselves.
+The scheduling CLI prompts for approval, and lib.publish requires a single-use approval record bound to the exact action (scripts/approve.py); without one it refuses to send.
 Other platform desks and job application skills produce drafts, not automated sends or applications.
 Metadata does not guarantee indexing, answer-engine citations, engagement, stars, or forks.

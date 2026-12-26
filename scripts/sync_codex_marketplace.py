@@ -26,6 +26,7 @@ PATHS_TO_COPY = [
     "references",
     "lib",
     "scripts",
+    "studio",
     "assets",
     "requirements.txt",
     "requirements-lock.txt",
