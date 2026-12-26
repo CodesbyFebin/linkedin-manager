@@ -510,4 +510,18 @@ Approval is enforced in code, not left to the agent's good behaviour:
 
 The manual tier sends nothing anywhere, so it needs no approval: it only formats the copy-paste block. The typed confirmation stops unapproved, accidental and prompt-injected publishing; it is not a defence against a host that is already fully compromised.
 
+### Studio, MCP server and the rest of 2.0
+
+| Command | What it does |
+|---|---|
+| `python3 scripts/studio_server.py` | Serves the offline-first Studio PWA (`studio/`) on localhost with a fresh export: pending approvals, dispatches, drafts stored in IndexedDB, passphrase-encrypted draft export, and the ledger hash chain re-verified in the browser |
+| `python3 scripts/export_studio.py` | Writes `studio/data.json` (gitignored) from the approval store |
+| `python3 scripts/mcp_server.py` | MCP server over STDIO, or Streamable HTTP with `--http 127.0.0.1:8765`: `ledger_verify`, `approvals_list`, `dispatch_status`, `approval_prepare`, `publish`, `draft_gate`, `github_evidence`, `reconcile_list`, `weekly_report`. It cannot create an approval: `publish` refuses without an `approval_id` a human made |
+| `python3 scripts/reconcile.py` | Lists dispatches with an unknown outcome and records your accepted/failed decision against the provider |
+| `python3 scripts/weekly_report.py [--days 7]` | Publishing report from the local approval store (approvals, deliveries, routine, ledger) |
+| `python3 scripts/github_evidence.py --repo owner/name [--post]` | Measured GitHub evidence (commits, releases, stars, merged PRs - each with its API endpoint) and a draft post that states only those figures |
+| `python3 scripts/release_check.py` | Runs the release gates and writes `docs/release-evidence.json` |
+
+The Studio and the MCP server read the same store as `scripts/approve.py`; nothing in them can send a post without an approval record.
+
 Publora POST requests are sent once. If a timeout or server error leaves the outcome uncertain, inspect account state before retrying to avoid duplicate posts or comments. This does not provide exactly-once delivery.

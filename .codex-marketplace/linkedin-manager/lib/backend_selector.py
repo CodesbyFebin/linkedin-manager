@@ -215,7 +215,14 @@ def unpublish(post_group_id: Optional[str] = None, **kwargs: Any) -> Optional[di
         # Local import so manual-tier users never need `requests` installed.
         from .publora_client import PubloraClient
 
-        return PubloraClient().delete_post(post_group_id=post_group_id)
+        result = PubloraClient().delete_post(post_group_id=post_group_id)
+        try:  # the cancellation is part of the record, not just a side effect
+            from . import approval_store
+
+            approval_store.log_event("post.cancelled", {"post_group_id": post_group_id})
+        except Exception:
+            pass
+        return result
 
     if backend == "diy":
         cmd = os.getenv("LINKEDIN_SKILLS_CUSTOM_POSTER")
@@ -395,7 +402,7 @@ def publish(
         if kind == "post":
             # Publora /create-post wants a list of platform ID strings, not dicts.
             platforms = kwargs.get("platforms") or [platform_id]
-            scheduled_time = kwargs.get("scheduled_time")
+            scheduled_time = approval_store.normalize_schedule(kwargs.get("scheduled_time"))
             media_urls = kwargs.get("media_urls")
             action = approval_store.action_for(
                 "post",

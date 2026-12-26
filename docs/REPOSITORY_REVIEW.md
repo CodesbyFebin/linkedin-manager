@@ -78,3 +78,24 @@ concurrency, ledger tampering and the CLI paths).
 Boundaries that remain: the confirmation prompt is a human gate, not a defence
 against a fully compromised host; there is no live Publora account in this
 environment, so provider behaviour is exercised with mocked transports only.
+
+## RC2-RC7 - the rest of the 2.0 scope (same branch)
+
+| Release | What landed | Where |
+|---|---|---|
+| RC2 durable publishing, recovery, receipts | `resolve_dispatch` closes an `unknown` dispatch with a decision made against the provider; `scripts/reconcile.py` lists and records it; `normalize_schedule` refuses past or timezone-less schedules; cancellations are written to the ledger; receipts are signed when `cryptography` is installed | `lib/approval_store.py`, `scripts/reconcile.py`, `lib/backend_selector.py` |
+| RC3 offline-first Studio | Static PWA in `studio/`: dashboard of pending approvals and dispatches, IndexedDB drafts, PBKDF2 + AES-GCM passphrase export/import, service-worker shell, ledger chain re-verified in the browser with WebCrypto; served by `scripts/studio_server.py` from `scripts/export_studio.py` data | `studio/`, `scripts/studio_server.py`, `scripts/export_studio.py` |
+| RC4 GitHub intelligence | `lib/github_evidence.py` reads repo, languages, releases, commits and merged PRs from the GitHub API and returns measured facts with their endpoints; `scripts/github_evidence.py --post` drafts only from those facts | `lib/github_evidence.py`, `scripts/github_evidence.py` |
+| RC5 MCP server | JSON-RPC 2.0 MCP over STDIO and Streamable HTTP with nine typed tools; `publish` requires a pending approval record; `approval_prepare` returns the action hash and the CLI command, never an approval | `scripts/mcp_server.py` |
+| RC6 analytics | `lib/analytics.py` counts approvals, dispatch outcomes, routine angles and ledger health from the local store; `scripts/weekly_report.py` renders Markdown or JSON. It states plainly that these are local records, not LinkedIn engagement metrics | `lib/analytics.py`, `scripts/weekly_report.py` |
+| RC7 release evidence | `scripts/release_check.py` runs eight gates and writes `docs/release-evidence.json`; anything it cannot run is recorded as `not_run` with the reason | `scripts/release_check.py`, `docs/release-evidence.json` |
+
+Validation on this branch: 209 offline tests pass (136 before RC1, 39 added in RC1,
+34 in RC2-RC7), `selftest.py --offline` is clean, and the Studio dashboard was
+loaded in headless Chromium against a seeded store (it rendered the pending
+approval, the dispatch and "Ledger intact").
+
+Still a design target, not built here: the React/TypeScript web studio with a
+FastAPI + PostgreSQL backend, a hosted deployment, live provider integration
+tests and the browser matrix. Everything above is standard-library Python plus
+the existing `requests` dependency, so it runs wherever the bundle already runs.

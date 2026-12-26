@@ -1,0 +1,10 @@
+{
+  "name": "LinkedIn Manager Studio",
+  "short_name": "LM Studio",
+  "description": "Offline-first dashboard for approvals, dispatches and drafts.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0a66c2",
+  "icons": []
+}

@@ -1,0 +1,68 @@
+{
+  "generated_at": "2026-12-26T01:52:06Z",
+  "commit": "2c8af74",
+  "branch": "feat/ultimate-2.0-max-rc1",
+  "python": "3.12.16",
+  "platform": "Linux-6.18.0-agentenv-nestedvirt-x86_64-with-glibc2.36",
+  "checks": [
+    {
+      "name": "byte-compile",
+      "command": "/usr/local/bin/python3 -m compileall -q lib scripts tests",
+      "status": "passed",
+      "tail": ""
+    },
+    {
+      "name": "no tracked secrets",
+      "command": "/usr/local/bin/python3 scripts/check_no_secrets.py",
+      "status": "passed",
+      "tail": "OK: 405 tracked files, no .env and no credential patterns."
+    },
+    {
+      "name": "skill frontmatter",
+      "command": "/usr/local/bin/python3 scripts/check_frontmatter.py",
+      "status": "passed",
+      "tail": "OK: 40 skills plus the root document parse and declare name and description, matching the 40 the manifest promises."
+    },
+    {
+      "name": "catalog freshness",
+      "command": "/usr/local/bin/python3 scripts/build_catalog.py --check",
+      "status": "passed",
+      "tail": "Catalog verified."
+    },
+    {
+      "name": "markdown references",
+      "command": "/usr/local/bin/python3 scripts/check_markdown_references.py",
+      "status": "passed",
+      "tail": "All Markdown references resolve."
+    },
+    {
+      "name": "offline test suite",
+      "command": "/usr/local/bin/python3 -m unittest discover -s tests",
+      "status": "passed",
+      "tail": "----------------------------------------------------------------------\nRan 209 tests in 2.961s\n\nOK"
+    },
+    {
+      "name": "selftest offline",
+      "command": "/usr/local/bin/python3 scripts/selftest.py --offline",
+      "status": "passed",
+      "tail": "  [warn]   repurposer                       falls back to manual (no publora)\n  [warn]   thread-monitor                   falls back to manual (no apify)\n\nAll phases clean"
+    },
+    {
+      "name": "marketplace package drift",
+      "command": "/usr/local/bin/python3 scripts/sync_codex_marketplace.py",
+      "status": "passed",
+      "tail": "Synced Codex marketplace package: .codex-marketplace/linkedin-manager\n  templates kept blank, not copied from the working tree: voice-profile.md, story-bank.md"
+    }
+  ],
+  "not_run": [
+    {
+      "name": "live provider integration",
+      "reason": "no Publora, Apify or Pixfaro account in this environment"
+    }
+  ],
+  "summary": {
+    "passed": 8,
+    "failed": 0,
+    "tests": 209
+  }
+}

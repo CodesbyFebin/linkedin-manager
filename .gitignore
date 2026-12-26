@@ -17,3 +17,6 @@ testing/
 # Playwright MCP session artifacts
 .playwright-mcp/
 /fk-*
+
+# studio export contains local approval data
+studio/data.json

@@ -162,6 +162,26 @@ def action_hash(action: Mapping[str, Any]) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def normalize_schedule(value: Optional[str]) -> Optional[str]:
+    """Validate an ISO 8601 scheduled time before it is bound into an action.
+
+    A schedule without a timezone is ambiguous (the host's zone is not the
+    user's), and a schedule in the past is a surprise publish. Both are
+    refused here rather than discovered on the provider side.
+    """
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"scheduled_time is not ISO 8601: {value!r}") from exc
+    if parsed.tzinfo is None:
+        raise ValueError("scheduled_time must carry a timezone offset (use Z for UTC)")
+    if parsed <= utcnow():
+        raise ValueError(f"scheduled_time {value} is in the past")
+    return str(value)
+
+
 # ---------------------------------------------------------------------------
 # Storage
 # ---------------------------------------------------------------------------
@@ -768,6 +788,95 @@ def build_receipt(dispatch_id: str, conn: Optional[sqlite3.Connection] = None) -
         "ledger_seq": row["ledger_seq"],
         "ledger_hash": row["ledger_hash"],
     }
+
+
+def log_event(event: str, detail: Mapping[str, Any]) -> int:
+    """Append one ledger entry for an event with no state change (a cancel,
+    an export, a reconciliation note). Returns the ledger sequence number."""
+    conn = connect()
+    try:
+        _begin(conn)
+        seq, _ = _ledger_append(conn, event, detail)
+        conn.execute("COMMIT")
+        return seq
+    except BaseException:
+        _rollback(conn)
+        raise
+    finally:
+        conn.close()
+
+
+def ledger_entries(limit: Optional[int] = None, conn: Optional[sqlite3.Connection] = None) -> list[dict[str, Any]]:
+    """Ledger entries in order, newest last. `limit` keeps the last N."""
+    own = conn is None
+    conn = conn or connect()
+    try:
+        if limit:
+            rows = conn.execute(
+                "SELECT * FROM ledger ORDER BY seq DESC LIMIT ?", (int(limit),)
+            ).fetchall()[::-1]
+        else:
+            rows = conn.execute("SELECT * FROM ledger ORDER BY seq").fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        if own:
+            conn.close()
+
+
+def resolve_dispatch(
+    dispatch_id: str,
+    *,
+    outcome: str,
+    provider_id: Optional[str] = None,
+    note: str = "",
+    conn: Optional[sqlite3.Connection] = None,
+) -> dict[str, Any]:
+    """Close an `unknown` dispatch with a decision made against the provider.
+
+    `unknown` means the request may or may not have landed. Nothing in the
+    bundle can tell which; a person checking the account can. They record the
+    answer here, and it is written to the ledger so the dispatch cannot be
+    re-opened into a silent resend.
+
+    outcome: "accepted" (it is live / queued on the provider) or "failed"
+    (it is not there, so a new approval may send it again).
+    """
+    if outcome not in ("accepted", "failed"):
+        raise ValueError("outcome must be 'accepted' or 'failed'")
+    own = conn is None
+    conn = conn or connect()
+    now = _iso(utcnow())
+    try:
+        _begin(conn)
+        row = conn.execute("SELECT state, provider_id FROM dispatches WHERE dispatch_id = ?",
+                           (dispatch_id,)).fetchone()
+        if row is None:
+            conn.execute("ROLLBACK")
+            raise KeyError(f"unknown dispatch {dispatch_id!r}")
+        if row["state"] != "unknown":
+            conn.execute("ROLLBACK")
+            raise ApprovalError(
+                f"dispatch {dispatch_id} is {row['state']}, not unknown: nothing to reconcile"
+            )
+        conn.execute(
+            "UPDATE dispatches SET state = ?, provider_id = COALESCE(?, provider_id), error = ?, updated_at = ?"
+            " WHERE dispatch_id = ? AND state = 'unknown'",
+            (outcome, provider_id, note[:500] or None, now, dispatch_id),
+        )
+        _ledger_append(conn, "dispatch.reconciled", {
+            "dispatch_id": dispatch_id,
+            "outcome": outcome,
+            "provider_id": provider_id or row["provider_id"],
+            "note": note,
+        })
+        conn.execute("COMMIT")
+    except BaseException:
+        _rollback(conn)
+        raise
+    finally:
+        if own:
+            conn.close()
+    return {"dispatch_id": dispatch_id, "state": outcome, "provider_id": provider_id}
 
 
 # ---------------------------------------------------------------------------
